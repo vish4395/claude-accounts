@@ -1,0 +1,155 @@
+#!/bin/bash
+# claude-account: several Claude logins that all share one config (~/.claude).
+# Which login a session uses: $CLAUDE_CONFIG_DIR if set > $CLAUDE_ACCOUNT >
+# project pin (pins.tsv, longest matching folder) > global default (active).
+set -u
+ROOT="$HOME/.claude-accounts"
+REG="$ROOT/accounts.tsv"   # id<TAB>name   (id never changes, so logins survive renames)
+PINS="$ROOT/pins.tsv"      # folder<TAB>id
+ACTIVE="$ROOT/active"      # id of the global default
+# Linked from ~/.claude into every account. Add your own extras (one per line) to ~/.claude-accounts/shared.txt.
+SHARED="settings.json CLAUDE.md keybindings.json agents skills commands plugins output-styles hooks plans projects history.jsonl"
+
+mkdir -p "$ROOT"; touch "$REG" "$PINS"
+[ -f "$ROOT/shared.txt" ] && SHARED="$SHARED $(grep -v '^#' "$ROOT/shared.txt" | tr '\n' ' ')"
+[ -s "$REG" ] || printf 'default\tmain\n' >"$REG"
+[ -s "$ACTIVE" ] || echo default >"$ACTIVE"
+
+die() { echo "claude-account: $*" >&2; exit 1; }
+to_id() { awk -F'\t' -v k="$1" '$1==k||$2==k{print $1; exit}' "$REG"; }
+need_id() { local id; id=$(to_id "${1:-}"); [ -n "$id" ] || die "no account '${1:-}' (see: claude-account list)"; echo "$id"; }
+name_of() { awk -F'\t' -v k="$1" '$1==k{print $2; exit}' "$REG"; }
+dir_of() { if [ "$1" = default ]; then echo "$HOME/.claude"; else echo "$ROOT/$1"; fi; }
+state_of() { if [ "$1" = default ]; then echo "$HOME/.claude.json"; else echo "$ROOT/$1/.claude.json"; fi; }
+email_of() {
+  python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("oauthAccount",{}).get("emailAddress") or "not logged in")
+except Exception: print("not logged in")' "$(state_of "$1")"
+}
+abspath() { (cd "${1:-.}" 2>/dev/null && pwd -P) || die "no such folder: ${1:-.}"; }
+pin_for() { awk -F'\t' -v d="$1" 'index(d"/",$1"/")==1 && length($1)>b {b=length($1); id=$2} END{print id}' "$PINS"; }
+
+# prints: id<TAB>why
+resolve() {
+  local id
+  if [ -n "${CLAUDE_ACCOUNT:-}" ]; then
+    id=$(to_id "$CLAUDE_ACCOUNT"); [ -n "$id" ] && { printf '%s\t$CLAUDE_ACCOUNT\n' "$id"; return; }
+  fi
+  id=$(pin_for "$(pwd -P)"); [ -n "$id" ] && { printf '%s\tpinned to this project\n' "$id"; return; }
+  id=$(cat "$ACTIVE"); [ -n "$(name_of "$id")" ] || id=default
+  printf '%s\tglobal default\n' "$id"
+}
+
+real_claude() {
+  local d IFS=:
+  for d in $PATH; do
+    [ "$d" = "$ROOT/bin" ] && continue
+    [ -x "$d/claude" ] && { echo "$d/claude"; return; }
+  done
+  # Finder-launched apps have a bare PATH, so also try the usual install locations
+  for d in "$HOME/.local/bin" "$HOME/.claude/local" /opt/homebrew/bin /usr/local/bin "$HOME/.bun/bin" "$HOME/.npm-global/bin" \
+           "$HOME/.volta/bin" "$HOME"/.nvm/versions/node/*/bin "$HOME/Library/Application Support/Herd/config/nvm/versions/node"/*/bin; do
+    [ -x "$d/claude" ] && { echo "$d/claude"; return; }
+  done
+  die "real claude binary not found in PATH"
+}
+
+launch() {  # launch <binary> [args]
+  local bin="$1" id; shift
+  if [ -z "${CLAUDE_CONFIG_DIR:-}" ]; then
+    id=$(resolve | cut -f1)
+    [ "$id" != default ] && export CLAUDE_CONFIG_DIR="$ROOT/$id"
+  fi
+  exec "$bin" "$@"
+}
+
+cmd="${1:-help}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+  __run) launch "$(real_claude)" "$@" ;;
+  __vscode)  # VS Code passes the bundled binary first
+    if [ $# -gt 0 ] && [ -x "$1" ] && [ "${1##*/}" = claude ]; then b="$1"; shift; launch "$b" "$@"
+    else launch "$(real_claude)" "$@"; fi ;;
+
+  list|ls)
+    here=$(resolve | cut -f1); active=$(cat "$ACTIVE")
+    while IFS=$'\t' read -r id name; do
+      [ -n "$id" ] || continue
+      flags=""; [ "$id" = "$active" ] && flags="default"
+      [ "$id" = "$here" ] && flags="${flags:+$flags, }used here"
+      printf '  %-14s %-32s %s\n' "$name" "$(email_of "$id")" "${flags:+($flags)}"
+    done <"$REG"
+    if [ -s "$PINS" ]; then echo; echo "  Project pins:"
+      while IFS=$'\t' read -r p id; do [ -n "$p" ] && printf '    %s -> %s\n' "$p" "$(name_of "$id")"; done <"$PINS"; fi ;;
+
+  current|whoami)
+    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then echo "CLAUDE_CONFIG_DIR is set: $CLAUDE_CONFIG_DIR"; exit; fi
+    IFS=$'\t' read -r id why < <(resolve)
+    echo "$(name_of "$id") ($(email_of "$id")) — $why" ;;
+
+  add)
+    name="${1:-}"; [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "usage: claude-account add <name>  (letters, digits, . _ -)"
+    [ -z "$(to_id "$name")" ] || die "'$name' already exists"
+    id="$name"; n=2; while [ -e "$ROOT/$id" ] || [ -n "$(name_of "$id")" ]; do id="$name-$n"; n=$((n+1)); done
+    mkdir -p "$ROOT/$id"
+    for item in $SHARED; do [ -e "$HOME/.claude/$item" ] && ln -s "$HOME/.claude/$item" "$ROOT/$id/$item"; done
+    # user-scope MCP servers sit next to the login in .claude.json, so copy them once
+    python3 -c 'import json,sys
+s=json.load(open(sys.argv[1]))
+json.dump({"mcpServers":s.get("mcpServers",{}),"hasCompletedOnboarding":True},open(sys.argv[2],"w"),indent=2)' "$HOME/.claude.json" "$ROOT/$id/.claude.json"
+    printf '%s\t%s\n' "$id" "$name" >>"$REG"
+    echo "Added '$name'. Sign in with:  claude-account login $name" ;;
+
+  login)  id=$(need_id "${1:-}"); echo "Opening Claude as '$(name_of "$id")' — type /login inside."; CLAUDE_ACCOUNT="$id" launch "$(real_claude)" ;;
+  run)    id=$(need_id "${1:-}"); shift; CLAUDE_ACCOUNT="$id" launch "$(real_claude)" "$@" ;;
+  auth)   id=$(need_id "${1:-}"); shift; CLAUDE_ACCOUNT="$id" launch "$(real_claude)" auth "$@" ;;  # auth <name> login|logout|status
+
+  use|switch)
+    id=$(need_id "${1:-}"); echo "$id" >"$ACTIVE"
+    echo "Default account is now '$(name_of "$id")' ($(email_of "$id")) for terminals and VS Code. New sessions only; projects with a pin keep theirs." ;;
+
+  pin)
+    id=$(need_id "${1:-}"); dir=$(abspath "${2:-.}")
+    awk -F'\t' -v d="$dir" '$1!=d' "$PINS" >"$PINS.tmp" && mv "$PINS.tmp" "$PINS"
+    printf '%s\t%s\n' "$dir" "$id" >>"$PINS"
+    echo "Pinned $dir -> '$(name_of "$id")'" ;;
+  unpin)
+    dir=$(abspath "${1:-.}")
+    grep -q "^$dir	" "$PINS" || die "no pin on $dir"
+    awk -F'\t' -v d="$dir" '$1!=d' "$PINS" >"$PINS.tmp" && mv "$PINS.tmp" "$PINS"
+    echo "Unpinned $dir" ;;
+
+  rename)
+    id=$(need_id "${1:-}"); new="${2:-}"
+    [[ "$new" =~ ^[A-Za-z0-9._-]+$ ]] || die "usage: claude-account rename <old> <new>"
+    other=$(to_id "$new"); [ -z "$other" ] || [ "$other" = "$id" ] || die "'$new' already exists"
+    awk -F'\t' -v i="$id" -v n="$new" 'BEGIN{OFS="\t"} $1==i{$2=n} {print}' "$REG" >"$REG.tmp" && mv "$REG.tmp" "$REG"
+    echo "Renamed to '$new' (still logged in)." ;;
+
+  remove|rm)
+    id=$(need_id "${1:-}"); [ "$id" = default ] && die "the original account (~/.claude) can't be removed"
+    read -r -p "Remove '$(name_of "$id")' and sign it out on this Mac? [y/N] " ok; [ "$ok" = y ] || exit 1
+    hash=$(printf '%s' "$ROOT/$id" | shasum -a 256 | cut -c1-8)
+    # Claude Code keeps each config folder's login in the macOS keychain under this name
+    command -v security >/dev/null && security delete-generic-password -s "Claude Code-credentials-$hash" >/dev/null 2>&1
+    rm -rf "${ROOT:?}/$id"   # only links + its own state; shared config is untouched
+    awk -F'\t' -v i="$id" '$1!=i' "$REG" >"$REG.tmp" && mv "$REG.tmp" "$REG"
+    awk -F'\t' -v i="$id" '$2!=i' "$PINS" >"$PINS.tmp" && mv "$PINS.tmp" "$PINS"
+    [ "$(cat "$ACTIVE")" = "$id" ] && echo default >"$ACTIVE"
+    echo "Removed." ;;
+
+  *) cat <<'H'
+claude-account — several Claude logins, one shared config
+
+  list                     accounts, their emails, default and project pins
+  current                  which account `claude` uses in this folder, and why
+  add <name>               new account (shares settings, skills, plugins, memory…)
+  login <name>             open Claude as that account to run /login
+  use <name>               set the default account everywhere (terminal + VS Code)
+  pin <name> [folder]      always use <name> in this project (default: current folder)
+  unpin [folder]           remove a project pin
+  run <name> [args]        one-off: run claude as <name>
+  auth <name> login|logout|status   sign <name> in or out without opening a session
+  rename <old> <new>       rename an account (stays logged in)
+  remove <name>            delete an account and sign it out
+H
+esac

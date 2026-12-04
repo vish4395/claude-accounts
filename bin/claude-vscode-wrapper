@@ -1,0 +1,3 @@
+#!/bin/bash
+# Set as claudeCode.claudeProcessWrapper in VS Code
+exec "$HOME/.claude-accounts/bin/claude-account" __vscode "$@"
