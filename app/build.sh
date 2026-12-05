@@ -4,7 +4,24 @@ set -euo pipefail
 cd "$(dirname "$0")"
 APP="build/Claude Accounts.app"
 rm -rf build && mkdir -p "$APP/Contents/MacOS"
-swiftc -O -parse-as-library -swift-version 5 -target arm64-apple-macosx15.0 main.swift -o "$APP/Contents/MacOS/ClaudeAccounts"
+
+# The macOS 27 SDK turns SwiftUI's @State into a macro whose plugin (SwiftUIMacros)
+# ships only with full Xcode. With just the Command Line Tools, build against the
+# newest installed SDK that still declares @State as a plain property wrapper.
+SDK_ARGS=()
+DEV="$(xcode-select -p 2>/dev/null || true)"
+if [ -n "$DEV" ] && ! find "$DEV" -path '*host/plugins*' -iname '*SwiftUIMacros*' 2>/dev/null | grep -q .; then
+  iface() { echo "$1/System/Library/Frameworks/SwiftUICore.framework/Modules/SwiftUICore.swiftmodule/arm64e-apple-macos.swiftinterface"; }
+  CUR="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+  if [ -n "$CUR" ] && grep -q 'macro State()' "$(iface "$CUR")" 2>/dev/null; then
+    for sdk in $(ls -d "$(dirname "$CUR")"/MacOSX[0-9]*.sdk 2>/dev/null | sort -rV); do
+      f="$(iface "$sdk")"
+      if [ -f "$f" ] && ! grep -q 'macro State()' "$f"; then SDK_ARGS=(-sdk "$sdk"); echo "Using ${sdk##*/} (SwiftUI macro plugin not installed)"; break; fi
+    done
+    [ ${#SDK_ARGS[@]} -gt 0 ] || { echo "This SDK needs full Xcode to build the app. Install Xcode, or use ./install.sh --no-app" >&2; exit 1; }
+  fi
+fi
+swiftc -O -parse-as-library -swift-version 5 ${SDK_ARGS[@]+"${SDK_ARGS[@]}"} -target arm64-apple-macosx15.0 main.swift -o "$APP/Contents/MacOS/ClaudeAccounts"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
