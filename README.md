@@ -8,7 +8,7 @@
 
 Switch accounts in one click when one hits its limit · Pin projects to accounts · One shared config for all of them
 
-[![macOS 15+](https://img.shields.io/badge/macOS-15%2B-black?logo=apple)](#requirements)
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black?logo=apple)](#requirements)
 [![Claude Code](https://img.shields.io/badge/for-Claude%20Code-D97757)](https://docs.claude.com/en/docs/claude-code)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Swift](https://img.shields.io/badge/SwiftUI-native-F05138?logo=swift&logoColor=white)](app/main.swift)
@@ -72,7 +72,7 @@ CLI only, no app: `./install.sh --no-app`.
 ### Requirements
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) installed (`claude` on your `PATH`)
-- For the app: macOS 15 or later and Xcode command line tools (`xcode-select --install`)
+- For the app: macOS 13 Ventura or later, on Apple silicon or Intel, and the Xcode command line tools (`xcode-select --install`). The app is built as a universal binary.
 
 ## Quick start
 

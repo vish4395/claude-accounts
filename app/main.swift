@@ -1133,10 +1133,11 @@ struct SettingsPage: View {
             } label: { Label("Usage", systemImage: "gauge.with.dots.needle.33percent") }
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle("Open at login (menu bar only)", isOn: $launchAtLogin)
-                        .onChange(of: launchAtLogin) { _, on in
-                            do { try LoginItem.set(on) } catch { store.message = "Open at login: \(error.localizedDescription)"; launchAtLogin = LoginItem.isOn }
-                        }
+                    // A custom binding instead of onChange(of:initial:), which needs macOS 14
+                    Toggle("Open at login (menu bar only)", isOn: Binding(get: { launchAtLogin }, set: { on in
+                        launchAtLogin = on
+                        do { try LoginItem.set(on) } catch { store.message = "Open at login: \(error.localizedDescription)"; launchAtLogin = LoginItem.isOn }
+                    }))
                     Text("Every login is checked every 10 minutes. You get a notification if one is signed out or ends within 3 days, and a one-click Renew.")
                         .font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
@@ -1240,6 +1241,12 @@ struct MainWindow: View {
             }
         }
         .onAppear {
+            if #unavailable(macOS 15), launchedInBackground, !closedLaunchWindow {
+                // Started at login: macOS 13/14 open this window anyway, so close it (menu bar only)
+                closedLaunchWindow = true
+                DispatchQueue.main.async { NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.close() }
+                return
+            }
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -1253,6 +1260,9 @@ struct MainWindow: View {
         if let a = store.accounts.first(where: { $0.name == n }) { store.page = .account(a.id); store.beginSignIn(a) }
     }
 }
+
+/// Set once the window opened at a login launch has been closed (macOS 13/14 only).
+@MainActor var closedLaunchWindow = false
 
 extension Notification.Name { static let openMainWindow = Notification.Name("openMainWindow") }
 
@@ -1370,22 +1380,27 @@ func gaugeImage(_ percent: Double?, alert: Bool) -> NSImage {
 
 let launchedInBackground = CommandLine.arguments.contains("--background")
 
+/// Picks the App variant for this macOS. SceneBuilder can't branch on #available before
+/// macOS 15, and the window's launch behaviour (`defaultLaunchBehavior`) is new in 15.
 @main
-struct ClaudeAccountsApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var store: Store
-
-    init() {
+enum Launcher {
+    static func main() {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             _ = NSApplication.shared
             MainActor.assumeIsolated { snapshot(to: args[i + 1]) }
             exit(0)
         }
-        _store = StateObject(wrappedValue: Store())
+        if #available(macOS 15, *) { ClaudeAccountsApp.main() } else { LegacyClaudeAccountsApp.main() }
     }
+}
 
-    var body: some Scene {
+/// The scenes both variants share.
+@MainActor
+struct AppScenes {
+    let store: Store
+
+    var menuBar: some Scene {
         MenuBarExtra {
             ContentView().environmentObject(store)
         } label: {
@@ -1398,12 +1413,37 @@ struct ClaudeAccountsApp: App {
             }.modifier(WindowOpener())
         }
         .menuBarExtraStyle(.window)
+    }
 
+    var window: some Scene {
         Window("Claude Accounts", id: "main") {
             MainWindow().environmentObject(store)
         }
         .defaultSize(width: 980, height: 680)
-        .defaultLaunchBehavior(launchedInBackground ? .suppressed : .presented)
         .windowToolbarStyle(.unified)
+    }
+}
+
+@available(macOS 15, *)
+struct ClaudeAccountsApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var store = Store()
+
+    var body: some Scene {
+        let scenes = AppScenes(store: store)
+        scenes.menuBar
+        scenes.window.defaultLaunchBehavior(launchedInBackground ? .suppressed : .presented)
+    }
+}
+
+/// macOS 13 and 14: the window opens at launch, so MainWindow closes it when started at login.
+struct LegacyClaudeAccountsApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var store = Store()
+
+    var body: some Scene {
+        let scenes = AppScenes(store: store)
+        scenes.menuBar
+        scenes.window
     }
 }

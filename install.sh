@@ -42,7 +42,8 @@ PY
 fi
 
 if [ "$(uname)" = Darwin ] && [ "${1:-}" != "--no-app" ]; then
-  if command -v swiftc >/dev/null; then
+  # /usr/bin/swiftc exists even without the tools (it only offers to install them), so ask xcode-select
+  if xcode-select -p >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; then
     say "Building the menu bar app"
     "$DIR/app/build.sh"
     open "$HOME/Applications/Claude Accounts.app"
